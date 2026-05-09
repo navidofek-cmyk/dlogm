@@ -85,7 +85,6 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
         TextColumn("•"),
         TimeElapsedColumn(),
         console=console,
-        transient=True,
     )
     overall = progress.add_task("[cyan]segmenty", total=workers)
     seg_tasks: dict[int, TaskID] = {}
@@ -243,4 +242,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        # reset terminal state (important for SSH sessions)
+        print("\033[?25h", end="", flush=True)
