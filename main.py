@@ -8,10 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from rich.console import Console
-from rich.live import Live
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TaskID, TextColumn, TimeElapsedColumn
-from rich.table import Table
-from rich.text import Text
 
 console = Console()
 
@@ -21,15 +18,25 @@ MIN_SEGMENT_SECONDS = 10
 
 def get_duration(video: Path) -> float:
     result = subprocess.run(
-        [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(video),
-        ],
+        ["ffprobe", "-v", "error",
+         "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1",
+         str(video)],
         text=True, capture_output=True, check=True,
     )
     return float(result.stdout.strip())
+
+
+def get_fps(video: Path) -> float:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=r_frame_rate",
+         "-of", "default=noprint_wrappers=1:nokey=1",
+         str(video)],
+        text=True, capture_output=True, check=True,
+    )
+    num, den = result.stdout.strip().split("/")
+    return float(num) / float(den)
 
 
 def encode_segment(
@@ -39,6 +46,8 @@ def encode_segment(
     duration: float,
     output_path: Path,
     label: str,
+    progress: Progress,
+    task_id: TaskID,
 ) -> Path:
     cmd = [
         "ffmpeg",
@@ -51,11 +60,25 @@ def encode_segment(
         "-preset", "ultrafast",
         "-pix_fmt", "yuv420p",
         "-an",
+        "-progress", "pipe:1",
         "-y", str(output_path),
     ]
-    result = subprocess.run(cmd, text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    if result.returncode != 0:
-        raise RuntimeError(f"{label}: {result.stderr[-400:]}")
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    for line in proc.stdout:
+        if line.startswith("frame="):
+            try:
+                progress.update(task_id, completed=int(line.split("=")[1]))
+            except ValueError:
+                pass
+    proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"{label}: {proc.stderr.read()[-400:]}")
     return output_path
 
 
@@ -64,15 +87,16 @@ def fmt(seconds: float) -> str:
     return f"{m}m {s:02d}s" if m else f"{s}s"
 
 
-def convert(input_path: Path, lut_path: Path, workers: int, video_duration: float) -> Path:
+def convert(input_path: Path, lut_path: Path, workers: int, video_duration: float, fps: float) -> Path:
     output_path = input_path.with_stem(input_path.stem + "_rec709").with_suffix(".mp4")
     lut_escaped = str(lut_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
 
     workers = min(workers, max(1, int(video_duration / MIN_SEGMENT_SECONDS)))
     seg_duration = video_duration / workers
     concurrent = max(1, workers // 2)
+    seg_frames = max(1, round(seg_duration * fps))
 
-    console.print(f"\n[bold]{input_path.name}[/bold]  ({fmt(video_duration)})  →  {workers} segmentů")
+    console.print(f"\n[bold]{input_path.name}[/bold]  ({fmt(video_duration)}, {fps:.2f}fps)  →  {workers} segmentů")
 
     seg_paths = [None] * workers
     seg_start = time.monotonic()
@@ -95,6 +119,12 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
             seg_paths[i] = tmp / f"seg_{i:03d}.mp4"
 
         with progress:
+            for i in range(workers):
+                seg_tasks[i] = progress.add_task(
+                    f"[dim]seg {i+1:2d}/{workers}[/dim]",
+                    total=seg_frames, completed=0,
+                )
+
             with ThreadPoolExecutor(max_workers=concurrent) as pool:
                 futures = {
                     pool.submit(
@@ -103,25 +133,18 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
                         i * seg_duration, seg_duration,
                         seg_paths[i],
                         f"seg {i+1}/{workers}",
+                        progress, seg_tasks[i],
                     ): i
                     for i in range(workers)
                 }
 
-                # mark queued segments
-                for i in range(workers):
-                    seg_tasks[i] = progress.add_task(
-                        f"[dim]seg {i+1:2d}/{workers}[/dim]",
-                        total=1, completed=0,
-                    )
-
                 for future in as_completed(futures):
                     future.result()
                     i = futures[future]
-                    progress.update(seg_tasks[i], completed=1,
+                    progress.update(seg_tasks[i], completed=seg_frames,
                                     description=f"[green]seg {i+1:2d}/{workers}[/green]")
                     progress.advance(overall)
 
-                    # ETA based on completed batches (more accurate than per-segment)
                     done = sum(1 for f in futures if f.done())
                     elapsed = time.monotonic() - seg_start
                     if done >= concurrent and done < workers:
@@ -130,7 +153,6 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
                         progress.update(overall,
                                         description=f"[cyan]segmenty  ETA ~{fmt(eta)}[/cyan]")
 
-        # Concatenate
         concat_list = tmp / "concat.txt"
         concat_list.write_text("\n".join(f"file '{p}'" for p in seg_paths))
 
@@ -188,8 +210,9 @@ def main():
         console.print("[red]Žádná *_D.MP4 videa nenalezena.[/red]")
         sys.exit(1)
 
-    console.print("Zjišťuji délky videí...")
+    console.print("Zjišťuji délky a FPS videí...")
     durations = {v: get_duration(v) for v in videos}
+    fps_map = {v: get_fps(v) for v in videos}
 
     def out(v: Path) -> Path:
         return v.with_stem(v.stem + "_rec709").with_suffix(".mp4")
@@ -213,8 +236,9 @@ def main():
 
     for i, video in enumerate(pending, 1):
         dur = durations[video]
+        fps = fps_map[video]
         try:
-            convert(video, lut_path, args.workers, dur)
+            convert(video, lut_path, args.workers, dur, fps)
             encoded_so_far += dur
             elapsed = time.monotonic() - run_start
             remaining = total_footage - encoded_so_far
@@ -245,6 +269,5 @@ if __name__ == "__main__":
     try:
         main()
     finally:
-        # reset terminal state (important for SSH from Windows)
-        print("\033[?25h\033[?1049l", end="", flush=True)  # show cursor, exit alt screen
+        print("\033[?25h\033[?1049l", end="", flush=True)
         subprocess.run(["stty", "sane"], capture_output=True)
