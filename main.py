@@ -48,6 +48,7 @@ def encode_segment(
     label: str,
     progress: Progress,
     task_id: TaskID,
+    overall_id: TaskID,
 ) -> Path:
     cmd = [
         "ffmpeg",
@@ -70,10 +71,14 @@ def encode_segment(
         stderr=subprocess.PIPE,
         text=True,
     )
+    prev = 0
     for line in proc.stdout:
         if line.startswith("frame="):
             try:
-                progress.update(task_id, completed=int(line.split("=")[1]))
+                frame = int(line.split("=")[1])
+                progress.update(task_id, completed=frame)
+                progress.advance(overall_id, advance=frame - prev)
+                prev = frame
             except ValueError:
                 pass
     proc.wait()
@@ -110,7 +115,7 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
         TimeElapsedColumn(),
         console=console,
     )
-    overall = progress.add_task("[cyan]segmenty", total=workers)
+    overall = progress.add_task("[cyan]celkem", total=workers * seg_frames)
     seg_tasks: dict[int, TaskID] = {}
 
     with tempfile.TemporaryDirectory(dir=input_path.parent) as tmp_str:
@@ -133,7 +138,7 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
                         i * seg_duration, seg_duration,
                         seg_paths[i],
                         f"seg {i+1}/{workers}",
-                        progress, seg_tasks[i],
+                        progress, seg_tasks[i], overall,
                     ): i
                     for i in range(workers)
                 }
@@ -143,7 +148,8 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
                     i = futures[future]
                     progress.update(seg_tasks[i], completed=seg_frames,
                                     description=f"[green]seg {i+1:2d}/{workers}[/green]")
-                    progress.advance(overall)
+                    # overall already tracks frames, just update description
+
 
                     done = sum(1 for f in futures if f.done())
                     elapsed = time.monotonic() - seg_start
