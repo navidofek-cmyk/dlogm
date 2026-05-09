@@ -16,3 +16,6 @@ wheels/
 
 # Claude
 .claude/
+
+# contains GitHub token
+push.sh
