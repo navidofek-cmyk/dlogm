@@ -245,5 +245,6 @@ if __name__ == "__main__":
     try:
         main()
     finally:
-        # reset terminal state (important for SSH sessions)
-        print("\033[?25h", end="", flush=True)
+        # reset terminal state (important for SSH from Windows)
+        print("\033[?25h\033[?1049l", end="", flush=True)  # show cursor, exit alt screen
+        subprocess.run(["stty", "sane"], capture_output=True)
