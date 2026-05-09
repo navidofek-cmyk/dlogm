@@ -53,7 +53,7 @@ def encode_segment(
         "-an",
         "-y", str(output_path),
     ]
-    result = subprocess.run(cmd, text=True, stderr=subprocess.PIPE)
+    result = subprocess.run(cmd, text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if result.returncode != 0:
         raise RuntimeError(f"{label}: {result.stderr[-400:]}")
     return output_path
@@ -139,7 +139,7 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
         subprocess.run(
             ["ffmpeg", "-f", "concat", "-safe", "0",
              "-i", str(concat_list), "-c", "copy", "-y", str(video_joined)],
-            text=True, stderr=subprocess.PIPE, check=True,
+            text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True,
         )
 
         console.print(f"  Muxuji audio → {output_path.name}")
@@ -150,7 +150,7 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
              "-map", "0:v:0", "-map", "1:a?",
              "-movflags", "+faststart",
              "-c", "copy", "-y", str(output_path)],
-            text=True, stderr=subprocess.PIPE, check=True,
+            text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True,
         )
 
     total = time.monotonic() - seg_start
