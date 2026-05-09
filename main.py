@@ -135,23 +135,23 @@ def convert(input_path: Path, lut_path: Path, workers: int, video_duration: floa
         concat_list.write_text("\n".join(f"file '{p}'" for p in seg_paths))
 
         video_joined = tmp / "video.mp4"
-        with console.status("Spojuji segmenty..."):
-            subprocess.run(
-                ["ffmpeg", "-f", "concat", "-safe", "0",
-                 "-i", str(concat_list), "-c", "copy", "-y", str(video_joined)],
-                text=True, stderr=subprocess.PIPE, check=True,
-            )
+        console.print("  Spojuji segmenty...")
+        subprocess.run(
+            ["ffmpeg", "-f", "concat", "-safe", "0",
+             "-i", str(concat_list), "-c", "copy", "-y", str(video_joined)],
+            text=True, stderr=subprocess.PIPE, check=True,
+        )
 
-        with console.status(f"Muxuji audio → {output_path.name}"):
-            subprocess.run(
-                ["ffmpeg",
-                 "-i", str(video_joined),
-                 "-i", str(input_path),
-                 "-map", "0:v:0", "-map", "1:a?",
-                 "-movflags", "+faststart",
-                 "-c", "copy", "-y", str(output_path)],
-                text=True, stderr=subprocess.PIPE, check=True,
-            )
+        console.print(f"  Muxuji audio → {output_path.name}")
+        subprocess.run(
+            ["ffmpeg",
+             "-i", str(video_joined),
+             "-i", str(input_path),
+             "-map", "0:v:0", "-map", "1:a?",
+             "-movflags", "+faststart",
+             "-c", "copy", "-y", str(output_path)],
+            text=True, stderr=subprocess.PIPE, check=True,
+        )
 
     total = time.monotonic() - seg_start
     speed = video_duration / total if total > 0 else 0
@@ -188,8 +188,8 @@ def main():
         console.print("[red]Žádná *_D.MP4 videa nenalezena.[/red]")
         sys.exit(1)
 
-    with console.status("Zjišťuji délky videí..."):
-        durations = {v: get_duration(v) for v in videos}
+    console.print("Zjišťuji délky videí...")
+    durations = {v: get_duration(v) for v in videos}
 
     def out(v: Path) -> Path:
         return v.with_stem(v.stem + "_rec709").with_suffix(".mp4")
